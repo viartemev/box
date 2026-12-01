@@ -34,8 +34,49 @@ func Home() string {
 	return filepath.Join(home, ".box")
 }
 
-func coreDNSBin() string { return filepath.Join(Home(), "bin", "coredns") }
-func corefile() string   { return filepath.Join(Home(), "dns", "Corefile") }
+// coreDNSBin is the CoreDNS binary: the one install.sh put into box's home, or,
+// for a package install, the one that came with box. A keg path changes with
+// every version, so a Homebrew keg is reached through opt/box — a stable name
+// the resolver's LaunchAgent can keep across upgrades.
+func coreDNSBin() string {
+	if p := filepath.Join(Home(), "bin", "coredns"); fileExists(p) {
+		return p
+	}
+	if p := kegCoreDNS(); p != "" {
+		return p
+	}
+	return filepath.Join(Home(), "bin", "coredns")
+}
+
+// kegCoreDNS is CoreDNS next to the box binary inside a Homebrew keg, by the
+// stable opt path: <prefix>/Cellar/box/<version>/libexec → <prefix>/opt/box/libexec.
+func kegCoreDNS() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return kegCoreDNSFrom(exe)
+}
+
+// kegCoreDNSFrom is kegCoreDNS for a given executable path.
+func kegCoreDNSFrom(exe string) string {
+	dir := filepath.Dir(exe)
+	if !fileExists(filepath.Join(dir, "coredns")) {
+		return ""
+	}
+	// …/Cellar/box/0.1.5/libexec/box-bin → …/opt/box/libexec/coredns
+	if i := strings.Index(dir, "/Cellar/box/"); i >= 0 {
+		return filepath.Join(dir[:i], "opt", "box", "libexec", "coredns")
+	}
+	return filepath.Join(dir, "coredns")
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func corefile() string { return filepath.Join(Home(), "dns", "Corefile") }
 
 var corefileTmpl = template.Must(template.New("Corefile").Parse(`# Сгенерировано box из box.yaml — не править руками.
 # Внутренние имена → корпоративный DNS, разрешённые публичные → внешний, остальное → NXDOMAIN.

@@ -73,15 +73,10 @@ class Box < Formula
     resource("coredns").stage { libexec.install "coredns" }
 
     # Состояние box — вне Cellar, как и положено: ~/.box остаётся у установки
-    # через install.sh, а у brew — var/box под префиксом.
-    (var/"box/bin").mkpath
+    # через install.sh, а у brew — var/box под префиксом. CoreDNS живёт в libexec,
+    # внутри keg: box находит его сам и берёт через стабильный opt/box. Симлинк в
+    # var/ не годится — файл вне keg ломает бутылку при переустановке.
     system "go", "build", "-trimpath", "-ldflags", "-s -w -X main.version=#{version}", "-o", libexec/"box-bin", "./cmd/box"
-    # var/ переживает переустановку: старую ссылку убираем, иначе brew upgrade
-    # падает на EEXIST.
-    coredns = var/"box/bin/coredns"
-    # var/ переживает установку: старая ссылка может висеть на снесённый keg.
-    coredns.delete if coredns.symlink? || coredns.exist?
-    coredns.make_relative_symlink(libexec/"coredns")
     # MSB_HOME не выставляется: microsandbox не работает из префикса, куда может
     # писать кто-то ещё ("catalog ancestor … permits path substitution"). msb и
     # libkrunfw лежат в libexec как источник, а box setup копирует их в ~/.microsandbox
