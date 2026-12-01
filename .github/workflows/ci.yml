@@ -60,6 +60,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      # Тесты, которые запускают скрипты образов (box-task, хуки), требуют bash
+      # 4.4+ и jq: в macOS 3.2 из коробки.
+      - name: tools
+        run: brew install bash jq
+
       - name: test
         run: go test ./...
       - name: build
