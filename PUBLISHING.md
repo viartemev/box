@@ -94,7 +94,7 @@ box setup && box doctor
 grafana), `roles/` (dev, analyst).
 
 ```sh
-# приватный репозиторий в GitLab Магнита, затем на каждой машине:
+# приватный репозиторий в GitLab компании, затем на каждой машине:
 box catalog source git@gitlab.example.corp:infra/box-catalog.git
 box catalog update    # обновление
 box profile           # каталог: <URL>@<коммит>
