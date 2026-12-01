@@ -96,10 +96,11 @@ jobs:
           if [ -z "${TAP_SSH_KEY:-}" ]; then echo "нет TAP_SSH_KEY — формула не обновлена"; exit 0; fi
           owner=${TAP_REPO%%/*}; name=${TAP_REPO##*/}
           tapdir="$(brew --repository)/Library/Taps/${owner}/${name}"
-          cd "$tapdir"
-          if [ -n "$(ls box--*.bottle.json 2>/dev/null)" ]; then
-            brew bottle --merge --write --no-commit box--*.bottle.json
+          if [ -n "$(ls "$GITHUB_WORKSPACE"/box--*.bottle.json 2>/dev/null)" ]; then
+            brew bottle --merge --write --no-commit "$GITHUB_WORKSPACE"/box--*.bottle.json
           fi
+          cd "$tapdir"
+          grep -q 'bottle do' Formula/box.rb || echo "в формуле нет блока bottle"
           git add Formula/box.rb
           git -c user.name="box release" -c user.email="release@users.noreply.github.com" \
             commit -m "box ${TAG#v}" || { echo "формула не изменилась"; exit 0; }
