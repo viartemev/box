@@ -1,7 +1,10 @@
-# Релиз по тегу: архивы под три платформы, контрольные суммы, GitHub Release.
-# Дальше — формула Homebrew: если в секретах есть TAP_TOKEN (токен с правом push в
-# репозиторий homebrew-box), формула обновляется сама; иначе её печатает
-# scripts/formula.sh и её кладут в tap руками (см. PUBLISHING.md).
+# Релиз по тегу: архивы под три платформы, bottle для Homebrew, GitHub Release и
+# обновление формулы в tap. Одной работой на macOS: bottle собирается только там,
+# а кросс-сборка Go остальных платформ оттуда же работает.
+#
+# Нужны: секрет TAP_SSH_KEY (deploy key с правом записи в репозиторий tap) и
+# переменная TAP_REPO (например viartemev/homebrew-box). Без них работа release
+# всё равно соберёт архивы, а шаги с tap пропустятся.
 name: release
 
 on:
@@ -13,59 +16,91 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
-    # Токен в env работы, а не шага: secrets в условии шага не видны, env — видны.
+    runs-on: macos-latest
     env:
-      TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
       TAP_REPO: ${{ vars.TAP_REPO }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-          cache: true
+          # Кэш модулей в релизе — канал подмены: собираем с нуля.
+          cache: false
 
+      # Архивы: три платформы и контрольные суммы.
       - name: build archives
-        env:
-          VERSION: ${{ github.ref_name }}
         run: |
           set -eu
+          version=${TAG#v}
           mkdir -p dist
           for platform in darwin_arm64 linux_amd64 linux_arm64; do
             os=${platform%_*}; arch=${platform#*_}
-            name="box_${VERSION}_${platform}"
+            name="box_v${version}_${platform}"
             echo "==> $name"
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
-              go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o dist/box ./cmd/box
+              go build -trimpath -ldflags "-s -w -X main.version=${version}" -o dist/box ./cmd/box
             tar -czf "dist/${name}.tar.gz" -C dist box -C "$PWD" LICENSE README.md
             rm dist/box
           done
-          (cd dist && sha256sum ./*.tar.gz > sha256sums.txt)
-          echo "sha256 архива исходников (для формулы):"
-          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${VERSION}.tar.gz" | sha256sum
+          (cd dist && shasum -a 256 ./*.tar.gz > sha256sums.txt)
 
-      - name: publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes --title "${{ github.ref_name }}"
-
-      # Формула: из того же deps.lock, что и install.sh, поэтому пины совпадают.
-      - name: homebrew tap
-        if: env.TAP_TOKEN != ''
-        env:
-          VERSION: ${{ github.ref_name }}
+      # Формула: из того же deps.lock, что и install.sh. Архив исходников — tag.
+      - name: formula
         run: |
           set -eu
-          [ -n "${TAP_REPO:-}" ] || { echo "нет vars.TAP_REPO — формула не обновлена"; exit 0; }
-          version=${VERSION#v}
-          source_sha=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${VERSION}.tar.gz" | sha256sum | cut -d' ' -f1)
-          work=$(mktemp -d)
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" "$work/tap"
-          mkdir -p "$work/tap/Formula"
-          bash scripts/formula.sh "$version" "$source_sha" "${GITHUB_REPOSITORY}" > "$work/tap/Formula/box.rb"
-          cd "$work/tap"
+          version=${TAG#v}
+          sha=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz" | shasum -a 256 | cut -d' ' -f1)
+          bash scripts/formula.sh "$version" "$sha" "${GITHUB_REPOSITORY}" > /tmp/box.rb
+          ruby -c /tmp/box.rb >/dev/null
+          echo "formula: $version $sha"
+
+      # Bottle: ставим с --build-bottle, потом снимаем keg в бутылку.
+      - name: bottle
+        run: |
+          set -eu
+          if [ -z "${TAP_SSH_KEY:-}" ]; then echo "нет TAP_SSH_KEY — bottle не собираю"; exit 0; fi
+          mkdir -p ~/.ssh && printf '%s\n' "$TAP_SSH_KEY" > ~/.ssh/tap && chmod 600 ~/.ssh/tap
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/tap -o StrictHostKeyChecking=accept-new"
+          owner=${TAP_REPO%%/*}; name=${TAP_REPO##*/}
+          tapdir="$(brew --repository)/Library/Taps/${owner}/${name}"
+          git clone --depth 1 "git@github.com:${TAP_REPO}.git" "$tapdir"
+          cp /tmp/box.rb "$tapdir/Formula/box.rb"
+          tap="${owner}/${name#homebrew-}"
+          brew trust "$tap" || true
+          brew install --build-bottle "$tap/box"
+          brew bottle --no-rebuild --root-url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" "$tap/box"
+          ls -1 box--*.bottle.*
+        env:
+          TAP_SSH_KEY: ${{ secrets.TAP_SSH_KEY }}
+
+      # Релиз: архивы, суммы и bottle (если он собрался) — одним набором.
+      - name: publish
+        run: |
+          set -eu
+          assets=(dist/*)
+          for f in box--*.bottle.tar.gz box--*.bottle.json; do [ -f "$f" ] && assets+=("$f"); done
+          gh release create "$TAG" "${assets[@]}" --generate-notes --title "box ${TAG#v}"
+
+      # Tap: формула с блоком bottle и коммит в репозиторий tap.
+      - name: homebrew tap
+        if: env.TAP_REPO != ''
+        env:
+          TAP_SSH_KEY: ${{ secrets.TAP_SSH_KEY }}
+        run: |
+          set -eu
+          if [ -z "${TAP_SSH_KEY:-}" ]; then echo "нет TAP_SSH_KEY — формула не обновлена"; exit 0; fi
+          owner=${TAP_REPO%%/*}; name=${TAP_REPO##*/}
+          tapdir="$(brew --repository)/Library/Taps/${owner}/${name}"
+          cd "$tapdir"
+          if [ -n "$(ls box--*.bottle.json 2>/dev/null)" ]; then
+            brew bottle --merge --write --no-commit box--*.bottle.json
+          fi
+          git add Formula/box.rb
           git -c user.name="box release" -c user.email="release@users.noreply.github.com" \
-            commit -am "box $VERSION" || { echo "формула не изменилась"; exit 0; }
-          git push
+            commit -m "box ${TAG#v}" || { echo "формула не изменилась"; exit 0; }
+          GIT_SSH_COMMAND="ssh -i $HOME/.ssh/tap -o StrictHostKeyChecking=accept-new" git push
