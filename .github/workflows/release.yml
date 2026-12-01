@@ -73,7 +73,7 @@ jobs:
           tap="${owner}/${name#homebrew-}"
           brew trust "$tap" || true
           brew install --build-bottle "$tap/box"
-          brew bottle --no-rebuild --root-url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" "$tap/box"
+          brew bottle --no-rebuild --json --root-url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" "$tap/box"
           ls -1 box--*.bottle.*
         env:
           TAP_SSH_KEY: ${{ secrets.TAP_SSH_KEY }}
