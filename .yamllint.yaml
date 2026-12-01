@@ -1,0 +1,5 @@
+# Каталог профилей и internal/config/default.yaml держат длинные строки: login_hint —
+# одна фраза для box login, комментарий объясняет правило целиком, а перенос внутри
+# YAML сломал бы значение. Остальные правила yamllint — по умолчанию.
+rules:
+  line-length: disable

@@ -1,0 +1,9 @@
+# hadolint для Dockerfile образов песочницы (job hadolint в .gitlab-ci.yml).
+# Замечания уровня info и style job не роняют, предупреждения и ошибки — роняют.
+failure-threshold: warning
+ignored:
+  # Версии apt-пакетов: базовый образ закреплён по digest, а точные версии пакетов Debian
+  # пропадают из архива — сборка ломалась бы сама собой.
+  - DL3008
+  # FROM ${BASE} = box-base:latest — локальный образ, который собирает сам box, а не тег из реестра.
+  - DL3007

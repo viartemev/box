@@ -1,0 +1,65 @@
+# Сборка и тесты на каждый push и pull request. Корпоративный аналог —
+# .gitlab-ci.yml: тот же набор проверок, но с образами и раннерами Магнита.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: |
+          out=$(gofmt -l ./cmd ./internal ./profiles)
+          if [ -n "$out" ]; then echo "gofmt:"; echo "$out"; exit 1; fi
+
+      - name: vet
+        run: go vet ./...
+
+      - name: test
+        run: go test ./...
+
+      - name: build
+        run: go build ./...
+
+      # Встроенный каталог — такой же каталог, как у компании: тот же разбор,
+      # те же проверки. Ломается здесь — значит не поставится никому.
+      - name: catalog
+        run: go run ./cmd/box catalog --check catalog
+
+      # Как в .gitlab-ci.yml: все shell-скрипты репозитория (не только *.sh — скрипты
+      # образов без расширения тоже), и только от warning: info-советы не валят сборку.
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          git ls-files | while IFS= read -r f; do
+            case $f in *.sh) echo "$f" ;; *) head -n1 "$f" 2>/dev/null | grep -qE '^#!.*[/ ](ba)?sh( |$)' && echo "$f" ;; esac
+          done | tee shell-files
+          xargs shellcheck -S warning < shell-files
+
+  # macOS Apple Silicon: единственная платформа, на которой box работает целиком.
+  # Проверяем, что тесты проходят и там, и что бинарь собирается.
+  darwin:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: test
+        run: go test ./...
+      - name: build
+        run: go build ./...

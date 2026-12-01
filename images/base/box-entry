@@ -1,0 +1,54 @@
+#!/bin/sh
+# Точка входа песочницы: при --docker поднимает dockerd (от root), затем запускает
+# команду от пользователя agent.
+set -e
+
+if [ "${BOX_DOCKER:-}" = 1 ]; then
+  dockerd >/var/log/dockerd.log 2>&1 &
+  for _ in $(seq 1 30); do
+    docker info >/dev/null 2>&1 && break
+    sleep 1
+  done
+  docker info >/dev/null 2>&1 || { echo "box: dockerd не поднялся, см. /var/log/dockerd.log" >&2; exit 1; }
+fi
+
+# Тома кеша Go и истории агента (ext4 от msb) создаются с владельцем root; агенту нужна
+# запись в корень.
+for vol in "${BOX_GO_CACHE:-}" "${BOX_STATE_DIR:-}"; do
+  if [ -n "$vol" ] && [ -d "$vol" ]; then
+    chown agent:agent "$vol"
+  fi
+done
+
+# Тома кешей пакетных менеджеров (toolchains.<имя>.cache): пары «том=путь» через «:», пути
+# проверил box. msb не подключает диск в путь с точкой (~/.npm), поэтому том смонтирован в
+# /var/cache/box/<имя>, а в нужный путь переносится bind-монтированием. Папку создаёт агент:
+# созданная root-ом ~/.cache закрыла бы ему остальные кеши. Сбой здесь не мешает сессии:
+# менеджер просто работает без кеша.
+if [ -n "${BOX_TOOLCHAIN_CACHES:-}" ]; then
+  set -f
+  IFS=:
+  for pair in $BOX_TOOLCHAIN_CACHES; do
+    src=${pair%%=*} dst=${pair#*=}
+    { [ -d "$src" ] && chown agent:agent "$src" \
+      && setpriv --reuid=agent --regid=agent --init-groups mkdir -p "$dst" \
+      && mount --bind "$src" "$dst"; } || echo "box: кеш $dst не подключён" >&2
+  done
+  unset IFS
+  set +f
+fi
+
+# Login-shell (codex выполняет каждую команду через bash -lc) берёт PATH из /etc/profile
+# Debian и теряет go, ~/go/bin, инструменты box и PATH агентских образов. /etc/profile читает
+# profile.d после своего присваивания, поэтому здесь возвращается PATH песочницы.
+printf "export PATH='%s'\n" "$(printf %s "$PATH" | sed "s/'/'\\\\''/g")" >/etc/profile.d/box-path.sh \
+  || echo "box: PATH для login-shell не записан" >&2
+
+export HOME=/home/agent USER=agent
+# Хуки агентских образов (например, файл входа Codex из заглушек) — от пользователя agent.
+for hook in /etc/box/entry.d/*.sh; do
+  [ -e "$hook" ] && setpriv --reuid=agent --regid=agent --init-groups sh "$hook"
+done
+[ $# -eq 0 ] && set -- bash
+# setpriv сохраняет окружение: агенту нужны заглушки токенов и переменные BOX_*.
+exec setpriv --reuid=agent --regid=agent --init-groups "$@"

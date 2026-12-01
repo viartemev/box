@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# box-progress CMD… — runs the agent's command, which prints JSON events (pi --mode json,
+# claude --output-format stream-json --verbose), and shows what the agent does: one line
+# "▸ tool: argument" per step and the agent's own text. Without it a one-shot agent
+# (pi -p, claude -p) is silent until the final answer. The exit code is the agent's.
+set -o pipefail
+
+# render — markdown of the agent's text as ANSI in a terminal (headings, **bold**, `code`,
+# code blocks, lists, links); the "▸" steps are dimmed. Not a terminal (box ask -d, a pipe,
+# box logs): plain text as it is.
+render() {
+  if [ -t 1 ] || [ -n "${BOX_COLOR:-}" ]; then
+    perl -CSD -Mutf8 -ne '
+      BEGIN { $| = 1 }
+      chomp;
+      if (/^\s*```/) { $f = !$f; print "\e[2m", "─" x 3, "\e[0m\n"; next }
+      if ($f)         { print "\e[2m  $_\e[0m\n"; next }
+      if (/^▸ /)      { print "\e[2m$_\e[0m\n"; next }
+      if (s/^#{1,6}\s+//) { print "\e[1;4m$_\e[0m\n"; next }
+      s/^(\s*)[-*] /$1• /;
+      s/\[([^\]]+)\]\(([^)]+)\)/$1 \e\[2m($2)\e\[22m/g;
+      s/\*\*(.+?)\*\*/\e\[1m$1\e\[22m/g;
+      s/`([^`]+)`/\e\[36m$1\e\[39m/g;
+      print "$_\n";
+    '
+  else
+    cat
+  fi
+}
+
+"$@" | jq -R --unbuffered -r '
+  def clip: gsub("\n"; " ") | if length > 160 then .[0:160] + "…" else . end;
+  def arg($a): ($a // {}) as $x
+    | ($x.command // $x.file_path // $x.path // $x.pattern // $x.query // $x.url // $x.description // ($x | tostring)) | tostring | clip;
+  def text($c): [$c[]? | select(.type == "text") | .text] | join("\n") | select(length > 0);
+  (fromjson? // empty) as $e
+  | if $e.type == "tool_execution_start" then "▸ \($e.toolName): \(arg($e.args))"                    # pi
+    elif $e.type == "message_end" and $e.message.role == "assistant" then text($e.message.content)   # pi
+    elif $e.type == "assistant" then                                                                 # claude
+      ($e.message.content[]? | if .type == "tool_use" then "▸ \(.name): \(arg(.input))"
+                               elif .type == "text" and (.text | length) > 0 then .text
+                               else empty end)
+    elif $e.type == "result" and $e.is_error == true then "box: агент завершился с ошибкой: \($e.result // $e.subtype)"
+    else empty end
+' | render

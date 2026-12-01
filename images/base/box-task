@@ -1,0 +1,204 @@
+#!/bin/bash
+# Режим box task: клон из GitLab внутри VM → ветка agent/<время>-<суффикс> → агент → коммит → push → draft MR.
+# Аргументы — команда агента, {prompt} в ней заменяется промптом (task_run_agent). Окружение от box:
+#   BOX_REPO            путь проекта в GitLab (group/project)
+#   BOX_GITLAB_HOST     хост GitLab
+#   BOX_PROMPT          текст задачи (для коммита и описания MR)
+#   BOX_FORK_NAMESPACE  куда форкать (пусто — push в основной проект)
+# Задача из issue или Jira, доработка MR (BOX_MR), --branch и --timeout — в task-lib.sh.
+# Через source (для проверки) скрипт только объявляет функции, main не запускается.
+# Для проверки же BOX_TASK_LIB и BOX_TASK_WORK меняют путь к task-lib.sh и папку клона.
+set -euo pipefail
+shopt -s inherit_errexit
+# shellcheck source=box-task-lib.sh
+. "${BOX_TASK_LIB:-/usr/local/lib/box/task-lib.sh}"
+
+# Код выхода «агент завершился с ошибкой, но MR создан с пометкой „не завершено“».
+# box (taskPartialMR в cmd/box/session.go) тогда удаляет песочницу: работа уже в MR.
+# При любом другом ненулевом коде песочница остаётся, и работу можно забрать через msb cp.
+readonly EXIT_PARTIAL_MR=3
+
+urlenc() { jq -rn --arg s "$1" '$s|@uri'; }
+
+# fork_path NS REPO — путь форка: полный путь проекта, / заменён на -
+# (group-a/service → NS/group-a-service). По одному последнему сегменту
+# group-a/service и group-b/service получили бы общий форк.
+# Совпадения остаются: a/b-c и a-b/c дают один путь NS/a-b-c. Схему не меняем — уже
+# созданные форки перестали бы находиться; второй такой проект ensure_fork отклоняет.
+fork_path() { printf '%s/%s\n' "$1" "${2//\//-}"; }
+
+# mr_title PROMPT — первая строка задачи, не длиннее 72 символов. Режем по символам:
+# cut -c в Debian режет по байтам, и кириллица рвётся посреди буквы.
+mr_title() {
+  local LC_ALL=C.UTF-8 line=${1%%$'\n'*}
+  line=${line:0:72}
+  printf '%s\n' "${line%"${line##*[![:space:]]}"}" # без пробелов в конце
+}
+
+# branch_name — agent/<время>-<случайный суффикс>: у двух задач по одному репо,
+# начатых в одну секунду, ветки не должны совпасть.
+branch_name() {
+  printf 'agent/%s-%s\n' "$(date +%Y%m%d-%H%M%S)" "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+}
+
+# same_project A B — один и тот же путь проекта: GitLab сравнивает пути без учёта регистра.
+same_project() { [ -n "$1" ] && [ "${1,,}" = "${2,,}" ]; }
+
+# fork_parent PROJECT — из какого проекта форкнут PROJECT (пусто — не форк).
+# Код ≠ 0 — проекта нет или GitLab не ответил.
+fork_parent() {
+  glab api "projects/$(urlenc "$1")" 2>/dev/null | jq -r '.forked_from_project.path_with_namespace // ""'
+}
+
+# ensure_fork NS — печатает путь форка BOX_REPO в NS; если форка нет, создаёт его.
+# Чужой проект на месте форка — отказ: ветка агента ушла бы не в тот проект.
+ensure_fork() {
+  local ns=$1 fork parent status=""
+  fork=$(fork_path "$ns" "$BOX_REPO")
+  if parent=$(fork_parent "$fork"); then
+    if same_project "$parent" "$BOX_REPO"; then
+      printf '%s\n' "$fork"
+      return
+    fi
+    echo "box: $fork уже есть, но это не форк $BOX_REPO (${parent:+форк }${parent:-не форк}) — push не делаю." >&2
+    if [ -n "$parent" ] && [ "$(fork_path "$ns" "$parent")" = "$fork" ]; then
+      echo "     У $parent и $BOX_REPO одно имя форка: / в пути заменяется на -." >&2
+    fi
+    echo "     Переименуйте или удалите этот проект либо задайте другой task.fork_namespace." >&2
+    return 1
+  fi
+
+  echo "box: создаю форк $fork" >&2
+  if ! glab api -X POST "projects/$(urlenc "$BOX_REPO")/fork" \
+    -f "namespace_path=$ns" -f "path=${fork##*/}" -f "name=${fork##*/}" >/dev/null; then
+    # Параллельная задача по тому же репо могла создать форк только что.
+    parent=$(fork_parent "$fork") || parent=""
+    if ! same_project "$parent" "$BOX_REPO"; then
+      echo "box: не удалось создать форк $fork — push не делаю" >&2
+      return 1
+    fi
+  fi
+  for _ in $(seq 1 30); do
+    status=$(glab api "projects/$(urlenc "$fork")" 2>/dev/null | jq -r .import_status) || status=""
+    [ "$status" = finished ] && break
+    sleep 2
+  done
+  if [ "$status" != finished ]; then
+    echo "box: форк $fork не готов за минуту (import_status=$status) — push не делаю" >&2
+    return 1
+  fi
+  printf '%s\n' "$fork"
+}
+
+# branch_free URL BRANCH — ветки BRANCH ещё нет там, куда пойдёт push: иначе push без force
+# не пройдёт уже после работы агента. Нужна только для --branch: agent/<время>-<суффикс> не совпадёт.
+branch_free() {
+  local code=0
+  git ls-remote --exit-code "$1" "refs/heads/$2" >/dev/null || code=$?
+  case $code in
+    0) echo "box: ветка $2 уже есть в ${1#https://} — задайте другое имя в --branch" >&2 ;;
+    2) return 0 ;;
+    *) echo "box: не удалось проверить ветку $2 в ${1#https://} (git ls-remote, код $code)" >&2 ;;
+  esac
+  return 1
+}
+
+main() {
+  : "${BOX_REPO:?нет BOX_REPO}" "${BOX_GITLAB_HOST:?нет BOX_GITLAB_HOST}"
+  export GITLAB_HOST=$BOX_GITLAB_HOST
+  local branch title target rc fork="" note="" remote=origin head
+
+  # Доработка MR: ветку MR уже склонировал task_mr_update, новый MR не создаётся.
+  # Если агент упал, а ветка обновлена, task_mr_update выходит с EXIT_PARTIAL_MR.
+  if [ -n "${BOX_MR:-}" ]; then
+    task_mr_update "$@"
+    exit 0
+  fi
+
+  # Промпт агента и описание MR — из issue или Jira, если задача оттуда.
+  task_source_prepare
+  branch=${BOX_BRANCH:-$(branch_name)}
+  title=$(mr_title "${BOX_PROMPT:-задача агента}")
+
+  # Форк проверяется до агента: если ветку некуда пушить, работа агента пропадёт зря.
+  if [ -n "${BOX_FORK_NAMESPACE:-}" ]; then
+    fork=$(ensure_fork "$BOX_FORK_NAMESPACE")
+    remote=fork
+  fi
+  if [ -n "${BOX_BRANCH:-}" ]; then
+    branch_free "https://$BOX_GITLAB_HOST/${fork:-$BOX_REPO}.git" "$branch"
+  fi
+
+  echo "box: клонирую $BOX_REPO"
+  # Без блобов истории: агенту нужен рабочий файл, старые версии git докачает при надобности.
+  git clone --quiet --filter=blob:none "https://$BOX_GITLAB_HOST/$BOX_REPO.git" "$TASK_WORK"
+  cd "$TASK_WORK"
+  target=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')
+  git switch --quiet -c "$branch"
+
+  echo "box: запускаю агента"
+  # Агент мог упасть на середине (лимит, сеть, ошибка модели): то, что он успел,
+  # всё равно коммитится и уходит в MR с пометкой.
+  rc=0
+  task_run_agent "$@" || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "box: агент завершился с кодом $rc — сохраняю то, что он успел" >&2
+    note="[не завершено] "
+  fi
+
+  if [ -z "$(git status --porcelain)" ] && [ "$(git rev-list --count "origin/$target..HEAD")" = 0 ]; then
+    echo "box: агент ничего не изменил — MR не создаю"
+    exit "$rc"
+  fi
+  if [ -n "$(git status --porcelain)" ]; then
+    git add -A
+    # Правки внутри сабмодуля видны в status, но в индекс не попадают: коммит без
+    # изменений завершился бы ошибкой и оборвал скрипт до push и MR.
+    if ! git diff --cached --quiet; then
+      task_git commit --quiet --no-verify -m "agent: $title" -m "Задача: ${BOX_PROMPT:-}"
+    fi
+  fi
+
+  # Агент мог переключить ветку: в MR уходит то, что в HEAD, под именем ветки задачи.
+  head=$(git symbolic-ref --short -q HEAD) || head=""
+  if [ "$head" != "$branch" ]; then
+    echo "box: агент переключился с $branch на ${head:-detached HEAD} — отправляю HEAD в $branch" >&2
+  fi
+  if [ "$(git rev-list --count "origin/$target..HEAD")" = 0 ]; then
+    echo "box: в HEAD нет коммитов поверх $target — MR не создаю" >&2
+    exit 1
+  fi
+
+  local head_args=()
+  if [ -n "$fork" ]; then
+    git remote add fork "https://$BOX_GITLAB_HOST/$fork.git"
+    head_args=(--head "$fork")
+  fi
+  task_git push --quiet --no-verify "$remote" "HEAD:refs/heads/$branch"
+
+  glab mr create --draft --yes "${head_args[@]}" \
+    --source-branch "$branch" --target-branch "$target" \
+    --title "Draft: $note$title" \
+    --description "$(printf 'Задача для агента (%s):\n\n%s\n\n%s_Создано box. Перед запуском пайплайна проверьте изменения в .gitlab-ci.yml и .gitlab/._' "${BOX_AGENT:-agent}" "${BOX_PROMPT:-}" "${note:+Агент завершился с ошибкой (код $rc): работа может быть неполной.
+
+}")" | task_mr_marker
+  if [ "$rc" != 0 ]; then
+    partial_mr=1
+    exit "$EXIT_PARTIAL_MR"
+  fi
+}
+
+# EXIT_PARTIAL_MR разрешает box удалить песочницу. Тот же код от упавшей команды
+# или от агента, когда MR нет, его изображать не должен: такой код становится 1.
+partial_mr=0
+on_exit() {
+  local code=$?
+  if [ "$code" = "$EXIT_PARTIAL_MR" ] && [ "$partial_mr" != 1 ]; then
+    exit 1
+  fi
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  trap on_exit EXIT
+  main "$@"
+fi

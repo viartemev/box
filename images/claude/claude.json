@@ -1,0 +1,9 @@
+{
+  "hasCompletedOnboarding": true,
+  "bypassPermissionsModeAccepted": true,
+  "autoUpdates": false,
+  "projects": {
+    "/work": { "hasTrustDialogAccepted": true },
+    "/home/agent/work": { "hasTrustDialogAccepted": true }
+  }
+}

@@ -1,0 +1,27 @@
+# Машина bb: агенты из machine.agents в одном образе — bb выбирает агента на каждый тред.
+# Dockerfile генерирует box images build из этого шаблона, когда образы агентов уже собраны.
+# От каждого агента берётся то, что его образ добавил поверх box-base (см. agent-files.sh:
+# глобальные npm-пакеты, /usr/local/bin, файлы в /home/agent, хуки /etc/box/entry.d), и его ENV.
+# Версии агентов задают только их Dockerfile.
+# Демон bb (bb-app) ставит сам bb при подключении машины: его версия совпадает с сервером.
+FROM {{.Base}} AS base-files
+COPY agent-files.sh /box-agent-files.sh
+RUN bash /box-agent-files.sh list >/box-base-files
+{{range $i, $a := .Agents}}
+# {{$a.Name}}
+FROM {{$a.Image}} AS agent{{$i}}
+USER root
+COPY --from=base-files /box-base-files /box-base-files
+COPY agent-files.sh /box-agent-files.sh
+RUN bash /box-agent-files.sh copy /box-base-files /box-agent-files
+{{end}}
+FROM {{.Base}}
+{{- range $i, $a := .Agents}}
+COPY --from=agent{{$i}} /box-agent-files/root/ /
+COPY --from=agent{{$i}} --chown=agent:agent /box-agent-files/home/ /home/agent/
+{{- end}}
+{{- with .Env}}
+
+ENV {{range $i, $kv := .}}{{if $i}} \
+    {{end}}{{$kv}}{{end}}
+{{- end}}

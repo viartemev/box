@@ -1,0 +1,9 @@
+[safe]
+	directory = *
+[credential]
+	helper = box
+[init]
+	defaultBranch = main
+[user]
+	name = box agent
+	email = box-agent@localhost

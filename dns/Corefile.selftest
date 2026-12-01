@@ -1,0 +1,10 @@
+# Только для selftest.sh: основной Corefile плюс httpbin.org (эхо-сервис для проверок подмены).
+# Запуск: CONF=Corefile.selftest ./dns/run.sh (на 127.0.0.1:5354, порт — PORT)
+import Corefile
+
+httpbin.org {
+	bind 127.0.0.1
+	forward . {$PUBLIC_DNS}
+	log . "allow selftest {type} {name} {rcode}"
+	errors
+}

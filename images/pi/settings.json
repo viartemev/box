@@ -1,0 +1,6 @@
+{
+  "defaultProvider": "anthropic",
+  "transport": "sse",
+  "cacheWarming": "off",
+  "enableInstallTelemetry": false
+}

@@ -1,0 +1,17 @@
+# Профиль разработчика. Профиль — это роль: какие агенты и сервисы box setup предлагает
+# по умолчанию. Выбор можно поменять там же, в списке «С чем вы работаете?».
+title: Разработчик
+description: "код, тесты, pull requests: GitLab, GitHub, пакеты Python и npm"
+# Агенты роли; первый — агент по умолчанию.
+agents: [claude, codex, pi]
+# Сервисы из profiles/services/, отмеченные по умолчанию. Свой GitLab или Jira — файл
+# с тем же именем в каталоге компании (docs/catalog.md): он перекрывает встроенный.
+services: [gitlab, github]
+# config — как в ~/.config/box/box.yaml: что роль меняет во встроенном конфиге.
+config:
+  services:
+    # Пакеты Python и npm в работе вместе с агентом (режим box). В box task их нет:
+    # скрипты установки пакетов — чужой код, а там агент один и с правом пушить.
+    pypi: {modes: [box]}
+    pypi-files: {modes: [box]}
+    npm: {modes: [box]}

@@ -1,0 +1,327 @@
+# Конфигурация box по умолчанию. Здесь только то, что не зависит от компании: LLM агентов,
+# публичные реестры пакетов, агенты, режимы, ресурсы. Сервисы компании (GitLab, Jira,
+# корпоративный DNS и CA) приходят с профилем: box setup, каталог profiles/ в репозитории box.
+# Порядок наложения: этот файл → профиль (~/.config/box/box.d/00-profile.yaml) →
+# ~/.config/box/box.yaml → остальные box.d/*.yaml по алфавиту. Формат у всех один.
+# Сервисы, агенты и режимы сливаются по полям: можно задать только то, что меняется, остальное
+# берётся из предыдущих слоёв. Списки (headers, services режима) заменяются целиком.
+
+# DNS для песочниц: локальный CoreDNS отдаёт внутренние имена (сервисы с dns: corp)
+# корпоративному DNS, разрешённые публичные — внешнему, на остальное отвечает NXDOMAIN.
+# corp и public — списки апстримов: CoreDNS берёт первый живой (policy sequential), упавшие
+# пропускает по health_check. Один адрес можно записать строкой. corp задаёт профиль:
+# он нужен, только если есть сервисы с dns: corp.
+# Публичные по умолчанию — не адрес домашнего роутера: он есть только в одной сети, а LaunchAgent
+# без разрешения «Локальная сеть» до LAN-адресов не достучится. Под системным VPN часть публичных
+# резолверов недоступна, поэтому их несколько. Ответы нужны только для имён из services.
+dns:
+  listen: 127.0.0.1:5353
+  public: [1.1.1.1, 77.88.8.8, 8.8.8.8]
+
+# Внешние сервисы, к которым песочница может ходить.
+# also — другие хосты того же сервиса (CDN, хост загрузок): тот же порт и DNS, но токен
+# подставляется только на host. Только имена, без масок.
+# secret — имя записи в Keychain; env — переменная, в которой агент видит заглушку;
+# headers — единственные заголовки, куда подставляется токен (без списка токен утечёт через эхо).
+# auth — схема входа, которую конфигом не описать (chatgpt-oauth: токен обновляет box на хосте);
+# auth: command — токен печатает token_command: [команда, аргументы…] на хосте при старте сессии
+# (без shell, от твоего пользователя; Keychain и box login не нужны), secret тогда — только имя токена;
+# user — логин для Basic (не секрет): в VM он в <env>_USER, агент шлёт base64(user:$<env>);
+# token_pattern — как найти токен во вводе box login; login_hint — откуда взять токен.
+# modes — режимы, где сервис доступен, кроме перечисленных в modes.<имя>.services.
+# kind: gitlab — на хост этого сервиса настроены glab и box task в VM, git — как с git: true (такой сервис один).
+# Сервисы компании — profiles/services/ в репозитории box.
+# git: true — git в VM авторизуется на этом хосте (второй GitLab, GitHub, Gitea, Bitbucket Server):
+# credential helper и ~/.netrc отдают заглушку, SSH-адреса переписываются на HTTPS, модули Go
+# идут мимо прокси. Нужны secret, env и Authorization в headers: git шлёт токен как Basic.
+# git_user — логин для Basic: oauth2 (по умолчанию, GitLab), x-access-token (GitHub).
+# go_private — шаблоны путей модулей для GOPRIVATE ([github.com/acme/*]); по умолчанию весь хост,
+# а у публичных площадок (github.com, gitlab.com, bitbucket.org, codeberg.org) — ничего.
+# allow и deny — правила по методу и пути, «МЕТОДЫ ПУТЬ»: "GET *", "POST,PUT /api/v4/user/*".
+# * в пути — любые символы, включая /. allow — всё, что можно (если задан); deny — что нельзя,
+# он сильнее allow. Проверяет прокси box на хосте, запрет — ответ 403 и строка в
+# ~/.box/logs/policy.log. Только порт 443; в машинах — тоже, через общий прокси (docs/policy-proxy.md).
+# rotate: gitlab-pat — box перевыпускает этот PAT раз в сутки (нужен secret); других значений нет.
+services:
+
+  anthropic:
+    host: api.anthropic.com
+    description: "LLM Claude Code (служебный, агенту не показывается)"
+    dns: public
+    secret: claude
+    env: CLAUDE_CODE_OAUTH_TOKEN
+    headers: [Authorization, x-api-key]
+    token_pattern: 'sk-ant-[A-Za-z0-9_-]{20,}'
+    login_hint: "токен подписки из `claude setup-token` (sk-ant-oat01-…); можно так: claude setup-token | box login claude"
+    login_command: [claude, setup-token]
+  # Codex по подписке ChatGPT. Токены живут на хосте (box login codex), box обновляет их сам.
+  chatgpt:
+    host: chatgpt.com
+    description: "LLM Codex (служебный, агенту не показывается)"
+    dns: public
+    secret: codex
+    env: BOX_CODEX_ACCESS
+    headers: [Authorization]
+    auth: chatgpt-oauth
+    login_command: [codex, login]
+  # pi с подпиской Claude: тот же токен, что у Claude Code, но pi узнаёт OAuth-токен
+  # по префиксу sk-ant-oat, поэтому заглушка собирается как sk-ant-oat01-<заглушка>.
+  anthropic-pi:
+    host: api.anthropic.com
+    description: "LLM pi по подписке Claude (служебный, агенту не показывается)"
+    dns: public
+    secret: claude
+    env: BOX_PI_ANTHROPIC
+    headers: [Authorization]
+    strip_prefix: sk-ant-oat01-
+    expose:
+      ANTHROPIC_OAUTH_TOKEN: "sk-ant-oat01-{placeholder}"
+  # Модули Go (см. go ниже). Без токена. Публичный прокси — канал наружу: он сам ходит
+  # за модулем по пути из запроса, в том числе на чужой хост. Корпоративный прокси без
+  # выхода в интернет этот канал закрывает: замените host здесь и go.proxy.
+  goproxy:
+    host: proxy.golang.org
+    dns: public
+  gosumdb:
+    host: sum.golang.org
+    dns: public
+  # Реестр npm (toolchains.npm). Машины bb ставят через него демон bb-app; в box и task он
+  # не включён. Токена box сюда не подставляет, но это не «только скачивание»: фильтр — по
+  # хосту, и агент со своим токеном npm может публиковать. Через этот хост из VM можно
+  # вынести код; закрывается только локальным зеркалом.
+  # allow: ["GET *", "HEAD *"] оставил бы только чтение; правило действует и в машинах
+  # (прокси правил машин, docs/policy-proxy.md). Не включено: установку демона bb с ним
+  # пока не проверяли (npm install шлёт и POST аудита).
+  npm:
+    host: registry.npmjs.org
+    dns: public
+  # PyPI (toolchains.pip): индекс и файлы пакетов. По умолчанию ни в одном режиме.
+  pypi:
+    host: pypi.org
+    dns: public
+  pypi-files:
+    host: files.pythonhosted.org
+    dns: public
+  # Docker Hub — только для сессий с --docker (список в docker.services).
+  # То же, что с npm: со своей учёткой агент может сделать docker push.
+  dockerhub:
+    host: registry-1.docker.io
+    also: [auth.docker.io, production.cloudflare.docker.com, production.cloudfront.docker.com]
+    description: "Docker Hub: образы для docker pull"
+    dns: public
+  # Выключенные пресеты: без modes и ни в одном режиме. Включить:
+  #   box service enable crates --mode box,task
+  # Все без токена. Как с npm: фильтр — по хосту, со своей учёткой агент может туда публиковать.
+  crates:
+    host: crates.io
+    also: [index.crates.io, static.crates.io]
+    description: "crates.io: пакеты Rust (cargo)"
+    dns: public
+  maven-central:
+    host: repo.maven.apache.org
+    also: [repo1.maven.org]
+    description: "Maven Central: библиотеки Java (Maven, Gradle)"
+    dns: public
+  # Релизы GitHub: файлы со страниц релизов и архивы исходников. github.com открыт целиком,
+  # не только релизы: публичные репозитории, git clone — и git push, если у агента есть свой токен.
+  github-releases:
+    host: github.com
+    also: [objects.githubusercontent.com, release-assets.githubusercontent.com, codeload.github.com]
+    description: "GitHub: релизы и архивы исходников, без токена"
+    dns: public
+
+# Агенты: образ, команды и сервис LLM. Подтверждения действий агенту не нужны:
+# границы задаёт песочница. В task_command {prompt} заменяется текстом задачи.
+# box ask тоже идёт через task_command: агент отвечает один раз.
+# box-progress в task_command показывает ход работы (шаг на строку «▸ инструмент: аргумент»
+# и текст агента): без него pi -p и claude -p молчат до ответа.
+# build — откуда собрать образ: папка из встроенных образов box или папка хоста с Dockerfile
+# FROM box-base. instructions — файлы инструкций агента в VM: туда дописывается список сервисов
+# и инструментов. providers — свои LLM-сервисы агента; files — его файлы конфигурации в VM
+# (путь в VM → файл в ~/.config/box). state — папки агента в VM, которые переживают сессию
+# (история для --resume): они лежат в томе msb box-state-<агент>-<хэш папки проекта>, свой у
+# каждого проекта, и только в режимах с папкой; box --fresh — без них. Туда же попадает то, что агент
+# прочитал, в том числе prompt injection: оно вернётся при --resume (см. README).
+# Свой агент: box agents add.
+# mcp_config — формат конфига MCP агента, куда хук образа
+# дописывает серверы из mcp: claude-json, codex-toml, pi-json или none.
+# env — обычные переменные агента в VM: адрес API, модель, флаги, например
+#   agents: {claude: {env: {ANTHROPIC_BASE_URL: "https://llm.example.corp"}}}
+# Значение попадает в VM как есть, поэтому секретов здесь нет: для них сервисы. Нельзя
+# занимать переменные box, BOX_*, MSB_* и переменные сервисов (env, expose). В машине
+# переменные агентов из machine.agents общие: у одной переменной там одно значение.
+agents:
+  claude:
+    description: "Claude Code, подписка Claude Pro/Max"
+    image: box-claude:latest
+    build: claude
+    command: [claude, --dangerously-skip-permissions]
+    task_command: [box-progress, claude, -p, "{prompt}", --dangerously-skip-permissions, --output-format, stream-json, --verbose]
+    llm: anthropic
+    instructions: [~/.claude/CLAUDE.md]
+    state: [~/.claude/projects]   # история сессий и память проекта (memory/)
+    mcp_config: claude-json
+  codex:
+    description: "Codex, подписка ChatGPT Plus/Pro"
+    image: box-codex:latest
+    build: codex
+    command: [codex, --dangerously-bypass-approvals-and-sandbox]
+    task_command: [codex, exec, --dangerously-bypass-approvals-and-sandbox, --skip-git-repo-check, "{prompt}"]
+    llm: chatgpt
+    instructions: [~/.codex/AGENTS.md]
+    state: [~/.codex/sessions]
+    mcp_config: codex-toml
+  pi:
+    description: "pi, модели Claude по подписке или свои провайдеры моделей"
+    image: box-pi:latest
+    build: pi
+    command: [pi]
+    task_command: [box-progress, pi, --mode, json, -p, "{prompt}"]
+    llm: anthropic-pi
+    instructions: [~/.pi/agent/AGENTS.md]
+    state: [~/.pi/agent/sessions]
+    mcp_config: pi-json
+
+default_agent: claude
+
+# Сервисы, которые добавляются сессиям с --docker.
+docker:
+  services: [dockerhub]
+
+# Режимы. mount: ro | rw | none. В rw .git всегда монтируется только на чтение.
+# Сервисы компании (GitLab, Jira) добавляются в режимы своими modes: в профиле.
+# Режимы встроены: файлы пользователя и профиль их не меняют. Поведение задаёт mount:
+# в rw — отчёт о файлах после сессии, агенту текст о режиме тоже по mount.
+# services_from — ещё сервисы другого режима (его список и сервисы с этим режимом в modes).
+# read_only: true — сервисы, кроме LLM агентов, только на чтение: GET, HEAD и git fetch через прокси правил
+# box на хосте; сервисы не на порту 443 в такой режим не попадают.
+modes:
+  # box ask "вопрос": ничего не меняется. Папка только на чтение, сервисы те же, что
+  # у box (тикет Jira, MR в GitLab), но только чтение.
+  ask:
+    mount: ro
+    services: []
+    services_from: box
+    read_only: true
+    on_violation: block-and-log
+  # box --untrusted: чужой код. Папка только на чтение, сеть только к LLM,
+  # заглушка токена, отправленная не на свой хост, останавливает VM (on_violation).
+  untrusted:
+    mount: ro
+    services: []
+    on_violation: block-and-terminate
+  box:
+    mount: rw
+    services: [goproxy, gosumdb]
+    on_violation: block-and-log
+  task:
+    mount: none
+    services: [goproxy, gosumdb]
+    on_violation: block-and-terminate
+  # Машина (плагин, например box-bb для bb): VM живёт, пока она нужна треду; в ней демон bb и все
+  # агенты, поэтому к сервисам режима добавляются LLM всех агентов. Проект bb клонирует
+  # в VM сам. К серверу bb VM ходит только через фильтрующий прокси плагина на хосте.
+  machine:
+    mount: none
+    services: [npm]
+    on_violation: block-and-log
+
+# Образ машин: Claude Code, Codex и pi вместе (bb выбирает агента на каждый тред).
+# agents — агенты в этом образе: в машину попадают только их LLM, ключи остальных агентов
+# туда не уходят. box images build собирает образ из образов этих агентов: что каждый
+# добавил поверх box-base (npm-пакеты, /usr/local/bin, файлы в /home/agent, хуки) и его ENV.
+# Свой агент из box agents add тоже подходит, если его образ собран от box-base.
+machine:
+  image: box-machine:latest
+  agents: [claude, codex, pi]
+
+# Инструменты: CLI-бинарники linux/arm64, которые box tools add скачивает на хосте (sha256
+# обязателен) в ~/.box/tools/bin. Папка монтируется во все VM только на чтение и есть в PATH.
+# url — бинарник или архив .tar.gz, .tar.xz, .zip; bin — путь к бинарнику в архиве.
+# dir: true — архив распаковывается целиком в ~/.box/tools/pkg/<имя>, а bin/<имя> — ссылка
+# на bin внутри (для инструментов, которым нужны файлы рядом: aws-cli, JVM, node).
+# Имя — команда в VM. Встроенные ставит box tools add <имя>; свои — box tools add <имя> --url … --sha256 ….
+# Добавить инструмент в каталог: docs/tools.md, раздел «Добавить инструмент в каталог box».
+tools:
+  gitleaks:
+    url: https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz
+    sha256: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+    bin: gitleaks
+    description: "gitleaks: поиск секретов в коде и истории git (gitleaks git, gitleaks dir)"
+  hadolint:
+    url: https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-arm64
+    sha256: f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d
+    description: "hadolint: проверка Dockerfile (hadolint Dockerfile)"
+  shellcheck:
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.gz
+    sha256: 68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc
+    bin: shellcheck-v0.11.0/shellcheck
+    description: "shellcheck: проверка shell-скриптов (shellcheck script.sh)"
+  yq:
+    url: https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_arm64
+    sha256: 89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
+    description: "yq: чтение и правка YAML, JSON и TOML (yq '.key' file.yaml)"
+
+# Удалённые MCP-серверы (streamable HTTP или SSE) для агентов: box mcp add <имя> --service S --url U.
+# Для песочницы это обычный сервис: хост url — хост сервиса, токен сервиса подставляется только туда.
+# Сервер есть в сессии, только если в ней его сервис (с токеном, если он нужен). Регистрирует его
+# хук образа в формате agents.<имя>.mcp_config; SSE понимает только Claude Code.
+#   mcp: {sonar: {service: sonar, url: https://sonar.example.corp/mcp, transport: http}}
+mcp: {}
+
+# Go в песочнице. Модули доступны в режимах, где среди сервисов есть хост go.proxy
+# (по умолчанию box и task); в остальных GOPROXY=off. Модули с git-хостов (kind: gitlab
+# и git: true) идут мимо прокси (GOPRIVATE) через git по HTTPS с заглушкой токена.
+# Корпоративный прокси, например:
+#   go: {proxy: https://nexus.example.corp/repository/go/, sumdb: "off"}
+#   services: {goproxy: {host: nexus.example.corp, dns: corp}}
+go:
+  proxy: https://proxy.golang.org
+  sumdb: sum.golang.org
+  # GOCACHE и GOMODCACHE живут в дисковых томах msb box-go-cache-<N>. Том нельзя подключить
+  # к двум VM сразу, поэтому их несколько: столько сессий одновременно получают тёплый
+  # кеш, остальные собирают с пустым. 0 — без кеша.
+  cache_volumes: 2
+
+# Остальные пакетные менеджеры. Toolchain включён в сессии, где есть все его services: там
+# box задаёт env, в остальных — off_env (менеджер сразу работает офлайн, а не ждёт сети).
+# URL в env должны вести на хосты services; значения видны в VM, секретов в них не писать.
+# cache — папка в VM, которая живёт между сессиями в дисковом томе msb box-<имя>-cache-<N>;
+# cache_volumes — сколько сессий одновременно получают тёплый кеш (по умолчанию 2), без
+# cache — без кеша. В untrusted кеша нет. env и off_env сливаются по переменным.
+# npm и PyPI по умолчанию в box и task не включены: публичный реестр — канал наружу (npm
+# publish своей учёткой), а скрипты установки пакетов (postinstall, setup.py) — чужой код в VM
+# с токенами режима. Включить — режимы у сервисов в box.yaml:
+#   services: {npm: {modes: [box, task]}, pypi: {modes: [box, task]}, pypi-files: {modes: [box, task]}}
+# Корпоративное зеркало (Nexus, Artifactory) — хост сервиса и URL в env, например:
+#   services: {npm: {host: nexus.example.corp, dns: corp, modes: [box, task]}}
+#   toolchains: {npm: {env: {NPM_CONFIG_REGISTRY: https://nexus.example.corp/repository/npm/}}}
+toolchains:
+  npm:
+    services: [npm]
+    env: {NPM_CONFIG_REGISTRY: https://registry.npmjs.org/}
+    off_env: {NPM_CONFIG_OFFLINE: "true"}
+    cache: /home/agent/.npm
+  pip:
+    services: [pypi, pypi-files]
+    env: {PIP_INDEX_URL: https://pypi.org/simple}
+    off_env: {PIP_NO_INDEX: "1"}
+    cache: /home/agent/.cache/pip
+
+task:
+  # Пространство GitLab для форков (подгруппа или учётка агента). Без него box task не
+  # запускается: учётка агента в проекте — Reporter и пушит только в форк (ADR-002).
+  # С ролью Developer пайплайн MR агента шёл бы в самом проекте с доступом к dev-секретам Vault.
+  fork_namespace: ""
+  # true — push в сам проект при пустом fork_namespace. Нужна роль Developer, риск выше.
+  push_to_project: false
+  # Куда сообщить о конце фоновой задачи (box task -d), кроме уведомления macOS: входящий
+  # вебхук Mattermost или Slack, только https. Уходят репо, итог и ссылка на MR, текст задачи — нет.
+  notify_webhook: ""
+
+# Ресурсы VM. На одну сессию — --cpus и --memory или resources в профиле проекта
+# (~/.config/box/projects/*.yaml, см. box project help).
+resources:
+  cpus: 4
+  memory: 4G
+  docker_disk: 20G

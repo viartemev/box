@@ -1,0 +1,13 @@
+# Профиль аналитика: файлы в папке (таблицы, документы, выгрузки).
+# Git и merge requests не нужны, агент один. Jira, Confluence и Grafana — сервисы
+# компании: их заводят в её каталоге (docs/catalog.md), встроенного Jira нет, потому
+# что адрес у каждой компании свой.
+title: Аналитик
+description: "таблицы, документы и отчёты: пакеты Python"
+agents: [claude]
+services: []
+config:
+  services:
+    # pandas, openpyxl и другие пакеты для таблиц и документов.
+    pypi: {modes: [box]}
+    pypi-files: {modes: [box]}

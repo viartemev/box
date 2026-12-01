@@ -1,0 +1,17 @@
+host: github.com
+# API живёт на отдельном имени: заглушка подставляется только на host, эти имена
+# открыты без токена — как и у github-releases во встроенном конфиге.
+also: [api.github.com]
+description: "GitHub: репозитории, pull requests, API"
+dns: public
+secret: github
+env: GITHUB_TOKEN
+headers: [Authorization]
+git: true
+git_user: x-access-token
+login_hint: "личный токен: Settings → Developer settings → Personal access tokens. Агент работает с вашими правами: в песочнице только заглушка, но запросы к GitHub идут от вашего имени"
+token_url: https://github.com/settings/personal-access-tokens/new
+modes: [box, task, machine]
+# Выпустить новый PAT за агента GitHub по токену не даёт: токены приложений требуют
+# закрытого ключа приложения, которого в песочнице нет. Поэтому deny здесь пуст, а
+# правило — в самом токене: только нужные репозитории и права.

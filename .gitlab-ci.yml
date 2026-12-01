@@ -1,0 +1,246 @@
+# CI для box. Здесь Linux: проверяются общий Go-код, Linux-части (secret-tool, systemd --user —
+# на заглушках, без KVM) и shell-скрипты. Код под darwin собирается кросс-компиляцией без cgo
+# (go-darwin); файл keychain_darwin.go на cgo так не проверить — он собирается только на маке.
+# Проверки защиты на настоящем маке — selftest-macos, если есть свой раннер.
+# Свой файл нужен ещё и потому, что без него GitLab запускает Auto DevOps,
+# который собирает Heroku-приложение и падает.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Расписание и Run pipeline — в любой ветке, даже с открытым MR (для selftest-macos).
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+stages:
+  - lint
+  - test
+
+# Образы CI закреплены по digest (индекс для всех платформ), как базовые образы в images/:
+# тег может начать указывать на другое содержимое, digest — нет. Digest тега — строка Digest в
+#   docker buildx imagetools inspect golang:1.26.11
+.go:
+  # Новая уязвимость в stdlib роняет govulncheck: поднимите патч-версию здесь (с digest)
+  # и в images/base/Dockerfile (там та же версия Go).
+  image: golang:1.26.11@sha256:4165ee6bf3b7811fd7b40373290405c83d0167dcb87ee5f29c427cdcef45ff8f
+  variables:
+    GOPATH: $CI_PROJECT_DIR/.go
+    GOFLAGS: -mod=readonly
+    STATICCHECK_VERSION: v0.8.2 # staticcheck 2026.2.2
+    GOVULNCHECK_VERSION: v1.10.0
+  cache:
+    key:
+      files: [go.sum]
+    paths: [.go/pkg/mod/]
+
+go-lint:
+  extends: .go
+  stage: lint
+  script:
+    - unformatted=$(gofmt -l $(git ls-files '*.go'))
+    - if [ -n "$unformatted" ]; then echo "не отформатировано gofmt:" $unformatted; exit 1; fi
+    - go vet ./...
+    - go install honnef.co/go/tools/cmd/staticcheck@$STATICCHECK_VERSION
+    - $GOPATH/bin/staticcheck ./...
+
+# Код под macOS. Без cgo Keychain заменяет заглушка (keychain_other.go), которая на каждый
+# вызов отвечает ошибкой; install.sh собирает box с cgo.
+go-darwin:
+  extends: .go
+  stage: lint
+  script:
+    - go install honnef.co/go/tools/cmd/staticcheck@$STATICCHECK_VERSION
+    - export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+    - go vet ./...
+    - go build ./...
+    - $GOPATH/bin/staticcheck ./...
+
+govulncheck:
+  extends: .go
+  stage: lint
+  script:
+    - go run golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION ./...
+
+# Все shell-скрипты репозитория: *.sh и файлы с #!…sh в первой строке (box-task, box-entry,
+# bb/box-claude). Список не ведётся руками: новый скрипт не выпадет из проверки.
+shellcheck:
+  stage: lint
+  image: koalaman/shellcheck-alpine:v0.11.0@sha256:9955be09ea7f0dbf7ae942ac1f2094355bb30d96fffba0ec09f5432207544002
+  script:
+    - apk add --no-cache git
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - git ls-files | while IFS= read -r f; do case $f in *.sh) echo "$f" ;; *) if head -n1 "$f" 2>/dev/null | grep -qE '^#!.*[/ ](ba)?sh( |$)'; then echo "$f"; fi ;; esac; done > shell-files
+    - cat shell-files
+    - xargs shellcheck -S warning < shell-files
+
+# Dockerfile образов песочницы; исключения правил — в .hadolint.yaml.
+hadolint:
+  stage: lint
+  image: hadolint/hadolint:v2.14.0-alpine@sha256:7aba693c1442eb31c0b015c129697cb3b6cb7da589d85c7562f9deb435a6657c
+  script:
+    - hadolint images/base/Dockerfile images/claude/Dockerfile images/codex/Dockerfile images/pi/Dockerfile
+
+# jq и git нужны тестам, которые запускают скрипты образа (хуки, box-task): без них в CI
+# такие тесты падают, а не пропускаются (needTools).
+go-test:
+  extends: .go
+  stage: test
+  script:
+    - apt-get update && apt-get install -y --no-install-recommends jq
+    - go test -race -coverprofile=coverage.out ./...
+    - go tool cover -func=coverage.out | tail -1
+  coverage: '/total:\s+\(statements\)\s+(\d+\.\d+)%/'
+
+# Сборка образов base, claude, codex и pi — то же, что box images build. Нужен раннер с
+# Docker-in-Docker (privileged), поэтому job, как selftest-macos, включается переменной
+# IMAGES_RUNNER_TAG — тегом такого раннера. Тогда он идёт в MR с изменениями в images/,
+# по расписанию и кнопкой Run pipeline.
+images:
+  stage: test
+  needs: []
+  tags: [$IMAGES_RUNNER_TAG]
+  rules:
+    - if: $IMAGES_RUNNER_TAG && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web")
+    - if: $IMAGES_RUNNER_TAG && $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: [images/**/*]
+  timeout: 40m
+  # docker:29 и docker:29-dind — один и тот же индекс.
+  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  services:
+    - name: docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: /certs
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: /certs/client
+  script:
+    - docker buildx version
+    - docker buildx build --load -t box-base:latest images/base
+    - for a in claude codex pi; do docker buildx build --load --build-arg BASE=box-base:latest -t "box-$a:latest" "images/$a" || exit 1; done
+
+# Закреплённые хэши сверяются с теми, что публикует сам релиз. Качаются
+# только списки хэшей (килобайты), архивы — нет: ловит подменённый руками
+# пин и опечатку в bump-deps.sh.
+deps-checksums:
+  extends: .go
+  stage: test
+  needs: []
+  cache: []
+  # раннеру нужен выход на github.com: без него — жёлтый job, не красный
+  allow_failure: true
+  script:
+    - |
+      set -eu
+      . internal/deps/deps.lock
+      pin() { local n=${1}_$2; printf '%s' "${!n}"; }
+      msb=https://github.com/superradcompany/microsandbox/releases
+      cdns=https://github.com/coredns/coredns/releases
+      ck=$(mktemp)
+      trap 'rm -f "$ck"' EXIT
+      curl -fsSL -o "$ck" "$msb/download/v$MSB_VERSION/checksums.sha256"
+      rc=0
+      # report <ассет> <закреплён> <в релизе>
+      report() {
+        [ "$2" = "$3" ] && { echo "✓ $1"; return; }
+        echo "✗ $1: закреплён $2, в релизе ${3:-нет}"
+        rc=1
+      }
+      for p in darwin_arm64:microsandbox-darwin-aarch64.tar.gz \
+               linux_amd64:microsandbox-linux-x86_64.tar.gz \
+               linux_arm64:microsandbox-linux-aarch64.tar.gz; do
+        key=${p%%:*}; asset=${p#*:}
+        want=$(pin MSB_TARBALL_SHA256 "$key")
+        got=$(awk -v a="$asset" '$2 == a { print $1; exit }' "$ck")
+        report "$asset" "$want" "$got"
+      done
+      # CoreDNS публикует на каждый архив свой файл:
+      # coredns_<версия>_<платформа>.tgz.sha256
+      for key in darwin_arm64 linux_amd64 linux_arm64; do
+        asset=coredns_${COREDNS_VERSION}_$key.tgz
+        want=$(pin COREDNS_SHA256 "$key")
+        got=$(curl -fsSL "$cdns/download/v$COREDNS_VERSION/$asset.sha256")
+        report "$asset" "$want" "${got%% *}"
+      done
+      exit $rc
+
+# Вышел ли новый патч в закреплённой линии: версии из internal/deps/deps.lock
+# против GitHub. По расписанию и кнопкой Run pipeline. Жёлтый job = есть патч
+# в той же линии, пора scripts/bump-deps.sh и ./selftest.sh. Новый минор
+# печатается, но не красит: он берётся намеренно.
+deps-latest:
+  extends: .go
+  stage: test
+  needs: []
+  cache: []
+  allow_failure: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"
+  script:
+    - |
+      set -eu
+      . internal/deps/deps.lock
+      api=https://api.github.com/repos
+      tag='s/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p'
+      tags() { curl -fsSL "$api/$1/releases?per_page=50" | sed -n "$tag"; }
+      latest() { curl -fsSL "$api/$1/releases/latest" | sed -n "$tag"; }
+      # newest_patch <линия> <все теги>: последний патч линии; rc не подходит
+      newest_patch() {
+        local re
+        re="^$(printf '%s' "$1" | sed 's/\./\\./g')\.[0-9]+$"
+        printf '%s\n' "$2" | grep -E "$re" | sort -V | tail -1
+      }
+      rc=0
+      for r in "microsandbox superradcompany/microsandbox $MSB_VERSION" \
+               "CoreDNS coredns/coredns $COREDNS_VERSION"; do
+        set -- $r
+        name=$1 repo=$2 pinned=$3 line=${pinned%.*}
+        all=$(tags "$repo")
+        [ -n "$all" ] || { echo "нет списка релизов $repo"; exit 1; }
+        new=$(newest_patch "$line" "$all")
+        echo "$name: закреплён $pinned, патч линии $line — ${new:-нет}," \
+             "последний релиз — $(latest "$repo")"
+        if [ -n "$new" ] && [ "$new" != "$pinned" ]; then
+          echo "  → $new: scripts/bump-deps.sh, затем ./selftest.sh"
+          rc=1
+        fi
+      done
+      exit $rc
+
+# selftest.sh с резолвером на своём macOS-раннере: по расписанию или кнопкой Run pipeline.
+# Job появляется, только если в настройках CI/CD задана переменная MACOS_RUNNER_TAG — тег раннера.
+# Что нужно раннеру:
+#   - macOS на Apple Silicon, shell executor, bash;
+#   - msb той же версии, что в internal/deps/deps.lock: его ставит ./install.sh в ~/.microsandbox/bin;
+#   - CoreDNS: coredns в PATH или путь в переменной COREDNS (install.sh кладёт его в ~/.box/bin/coredns);
+#   - python3 и git (Xcode Command Line Tools);
+#   - выход в интернет: httpbin.org, dl-cdn.alpinelinux.org, Docker Hub (образ alpine), DNS из PUBLIC_DNS;
+#   - свободный порт SELFTEST_DNS_PORT на 127.0.0.1 (5353 обычно занят резолвером box).
+# Docker не нужен: selftest проверяет Docker в VM только с DOCKER=1.
+# Job запускает msb на хосте раннера. Сделайте раннер protected: тогда его не займут
+# пайплайны из чужих веток с изменённым CI-файлом.
+selftest-macos:
+  stage: test
+  needs: []
+  tags: [$MACOS_RUNNER_TAG]
+  rules:
+    - if: $MACOS_RUNNER_TAG && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web")
+  timeout: 20m
+  variables:
+    SELFTEST_DNS_PORT: "5354"
+    PUBLIC_DNS: 1.1.1.1 # если из сети раннера он недоступен, задайте свой в настройках CI/CD
+    CORP_DNS: 1.1.1.1 # корпоративные имена selftest не проверяет
+  script:
+    - CONF=Corefile.selftest PORT=$SELFTEST_DNS_PORT ./dns/run.sh > coredns.log 2>&1 &
+    - echo $! > coredns.pid
+    - sleep 1
+    - if ! kill -0 "$(cat coredns.pid)" 2>/dev/null; then echo "CoreDNS не запустился:"; cat coredns.log; exit 1; fi
+    - DNS=127.0.0.1:$SELFTEST_DNS_PORT RESOLVER=1 ./selftest.sh
+  after_script:
+    - if [ -f coredns.pid ]; then kill "$(cat coredns.pid)" 2>/dev/null || true; fi
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths: [coredns.log]

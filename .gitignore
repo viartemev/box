@@ -1,0 +1,12 @@
+bin/
+dns/bin/
+*.v1.md.bak
+agentproxy-test.log
+agentproxy-diag.log
+ws-agentproxy/
+coredns.log
+coredns.pid
+coverage.out
+.go/
+.claude/worktrees/
+/box

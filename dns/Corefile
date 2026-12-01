@@ -1,0 +1,37 @@
+# Только для selftest.sh (через Corefile.selftest). Боевой Corefile генерирует сам box
+# из box.yaml в ~/.box/dns/Corefile — список имён правится там, а не здесь.
+#
+# Split-резолвер для песочниц (ADR-002, «Обязательные настройки»).
+# VM получают его как --dns-nameserver 127.0.0.1:5353.
+# Отвечает только на имена из списков ниже, на остальное — NXDOMAIN: закрывает утечку данных через DNS.
+# Каждый запрос пишется в лог: это аудит того, куда агенты пытались ходить.
+#
+# Переменные окружения:
+#   CORP_DNS    — корпоративный DNS, знает внутренние имена (здесь 10.0.0.53)
+#   PUBLIC_DNS  — DNS для публичных имён (по умолчанию в run.sh — 1.1.1.1)
+
+# Внутренние сервисы: корпоративный DNS отдаёт для них адреса 10.x.
+gitlab.example.corp jira.example.corp {
+	bind 127.0.0.1
+	forward . {$CORP_DNS}
+	log . "allow corp {type} {name} {rcode}"
+	errors
+}
+
+# Публичные сервисы. Docker Hub — пока нет зеркала registry на хосте (ADR-002, шаг 4).
+# Эхо-сервисы (httpbin и т. п.) сюда не добавлять: это готовый канал утечки. Для selftest — Corefile.selftest.
+api.anthropic.com dl-cdn.alpinelinux.org registry-1.docker.io auth.docker.io production.cloudflare.docker.com production.cloudfront.docker.com {
+	bind 127.0.0.1
+	forward . {$PUBLIC_DNS}
+	log . "allow public {type} {name} {rcode}"
+	errors
+}
+
+# Всё остальное.
+. {
+	bind 127.0.0.1
+	template ANY ANY {
+		rcode NXDOMAIN
+	}
+	log . "deny {type} {name}"
+}

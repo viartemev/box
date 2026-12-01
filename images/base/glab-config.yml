@@ -1,0 +1,4 @@
+# glab в песочнице: хост и токен берутся из GITLAB_HOST и GITLAB_TOKEN (заглушка).
+check_update: false
+no_prompt: true
+git_protocol: https

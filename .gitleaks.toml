@@ -1,0 +1,10 @@
+# Те же правила, что по умолчанию, плюс один allowlist: в тестах есть фиктивные
+# ключи ("x-secret": "k", токены из httptest-серверов). Настоящим секретам в
+# тестах делать нечего, поэтому правило generic-api-key там не ищет.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+[rules.allowlist]
+paths = ['''_test\.go$''']
