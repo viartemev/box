@@ -79,7 +79,8 @@ class Box < Formula
     # var/ переживает переустановку: старую ссылку убираем, иначе brew upgrade
     # падает на EEXIST.
     coredns = var/"box/bin/coredns"
-    coredns.unlink if coredns.symlink?
+    # var/ переживает установку: старая ссылка может висеть на снесённый keg.
+    coredns.delete if coredns.symlink? || coredns.exist?
     coredns.make_relative_symlink(libexec/"coredns")
     # MSB_HOME не выставляется: microsandbox не работает из префикса, куда может
     # писать кто-то ещё ("catalog ancestor … permits path substitution"). msb и

@@ -82,8 +82,11 @@ jobs:
       - name: publish
         run: |
           set -eu
+          # Homebrew скачивает бутылку как <имя>-<версия>.<тег>.bottle.tar.gz, а
+          # brew bottle кладёт рядом <имя>--<версия>…: для релиза переименовываем.
+          for f in box--*.bottle.tar.gz; do [ -f "$f" ] && cp "$f" "${f/box--/box-}"; done
           assets=(dist/*)
-          for f in box--*.bottle.tar.gz box--*.bottle.json; do [ -f "$f" ] && assets+=("$f"); done
+          for f in box--*.bottle.json box-*.bottle.tar.gz; do [ -f "$f" ] && assets+=("$f"); done
           gh release create "$TAG" "${assets[@]}" --generate-notes --title "box ${TAG#v}"
 
       # Tap: формула с блоком bottle и коммит в репозиторий tap.
