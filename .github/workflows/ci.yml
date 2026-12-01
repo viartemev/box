@@ -22,7 +22,7 @@ jobs:
 
       - name: gofmt
         run: |
-          out=$(gofmt -l ./cmd ./internal ./profiles)
+          out=$(gofmt -l ./cmd ./internal ./catalog)
           if [ -n "$out" ]; then echo "gofmt:"; echo "$out"; exit 1; fi
 
       - name: vet
