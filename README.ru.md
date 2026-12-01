@@ -38,18 +38,18 @@ box                                    # работать вместе с аге
 
 Дальше — [установка и первая сессия](docs/getting-started.md).
 
-Вместо `install.sh` можно поставить через Homebrew — из своего клона, без tap и без релиза:
+Через Homebrew:
 
 ```sh
-bash scripts/brew-local.sh install   # архив из рабочего дерева → формула → временный tap → brew
-box setup                            # один раз: профиль, агенты, токены, резолвер
-bash scripts/brew-local.sh uninstall # снять
+brew tap viartemev/box
+brew trust viartemev/box   # brew просит это для любого стороннего tap
+brew install box
+box setup                  # один раз: профиль, агенты, токены, резолвер
 ```
 
-Brew ставит box в свой префикс, состояние — в `<prefix>/var/box`; установка из `install.sh` (`~/.box`)
-при этом не трогается: `~/.local/bin` в `PATH` раньше. Запускать `box setup` из brew-сборки, пока
-стоит рабочая, нельзя: он перепишет LaunchAgent резолвера на свой путь. Публикация настоящего tap —
-в [PUBLISHING.md](PUBLISHING.md).
+`brew` держит состояние box в `<prefix>/var/box`; установка из `install.sh` (`~/.box`) при этом не
+трогается — `~/.local/bin` идёт в `PATH` раньше. Проверить формулу из своего дерева, без релиза:
+`bash scripts/brew-local.sh install`. Публикация релиза и tap — [PUBLISHING.md](PUBLISHING.md).
 
 ## Как это работает
 

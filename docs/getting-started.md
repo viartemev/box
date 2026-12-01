@@ -42,15 +42,19 @@ box task -d "почини флаки-тест TestOrders"   # в фоне: кл�
 - собирает `box` в `~/.box/bin` и кладёт ссылку в `~/.local/bin`;
 - запускает `box setup` — настройку по шагам.
 
-### Вариант: Homebrew (из своего клона)
-
-Без tap и без релиза — формулы нет, её генерирует скрипт из `internal/deps/deps.lock`:
+### Вариант: Homebrew
 
 ```sh
-bash scripts/brew-local.sh install   # архив рабочего дерева → формула → tap viartemev/local → brew
-box setup                            # один раз: профиль, агенты, токены, резолвер
+brew tap viartemev/box
+brew trust viartemev/box   # brew просит это для любого стороннего tap
+brew install box
+box setup                  # один раз: профиль, агенты, токены, резолвер
 box doctor
 ```
+
+Формулу box генерирует скрипт из `internal/deps/deps.lock`, поэтому пины microsandbox и CoreDNS в
+brew и в `install.sh` совпадают. Проверить формулу из своего дерева, без релиза и tap:
+`bash scripts/brew-local.sh install` (и `uninstall`, чтобы убрать).
 
 Чем отличается от `install.sh`:
 

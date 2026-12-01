@@ -34,19 +34,18 @@ box ask "how does the payment module work?"   # answer only: folder and services
 box                                    # work together with the agent
 ```
 
-With Homebrew instead — built from your clone, no tap and no release needed:
+With Homebrew:
 
 ```sh
-bash scripts/brew-local.sh install   # tarball from the working tree → formula → local tap → brew
-box setup                            # once: profile, agents, tokens, resolver
-box version                          # "установка из пакета (Homebrew)"
+brew tap viartemev/box
+brew trust viartemev/box   # Homebrew asks this for any third-party tap
+brew install box
+box setup                  # once: role, agents, tokens, resolver
 ```
 
-`brew-local.sh` puts box into the brew prefix (state in `<prefix>/var/box`) and leaves an existing
-`install.sh` install in `~/.box` alone — `~/.local/bin` comes first in `PATH`. Do not run `box setup`
-from the brew build while the `install.sh` one is in place: it rewrites the resolver's LaunchAgent to
-its own path. Remove it again with `bash scripts/brew-local.sh uninstall`; publishing a real tap is in
-[PUBLISHING.md](PUBLISHING.md).
+Homebrew keeps box's state in `<prefix>/var/box` and imports nothing from an `install.sh` clone; the
+round trip of the formula itself is `bash scripts/brew-local.sh install|uninstall`, and publishing a
+release is [PUBLISHING.md](PUBLISHING.md).
 
 Next: [install and first session](docs/getting-started.md) (docs are in Russian).
 

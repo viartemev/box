@@ -1,7 +1,26 @@
 # Как выложить box на GitHub
 
+## Состояние
+
+Опубликовано (2026-12-01):
+
+| | |
+| --- | --- |
+| Репозиторий | <https://github.com/viartemev/box> — публичный, история из одного коммита «initial public release» |
+| CI | `.github/workflows/ci.yml` зелёный на `ubuntu-latest` и `macos-latest` |
+| Релиз | <https://github.com/viartemev/box/releases/tag/v0.1.0> — три платформы и `sha256sums.txt` |
+| Tap | <https://github.com/viartemev/homebrew-box>, `Formula/box.rb` из `scripts/formula.sh` |
+| Установка | `brew tap viartemev/box && brew trust viartemev/box && brew install box` |
+
+Что выяснилось по дороге и учтено в файлах:
+
+- **Homebrew 7 не ставит из непроверенного tap**: `brew trust viartemev/box` — отдельный шаг, он есть в README;
+- в `macos-latest` bash 3.2 и нет `jq`, а тесты `box-task` требуют bash 4.4+ — CI ставит их через brew;
+- `gofmt` в CI смотрел на удалённый `profiles/` — поправлено на `catalog/`;
+- имена внутренних хостов убраны из тестов, документации и `dns/Corefile` (отдельный MR в GitLab), поэтому публичный репозиторий не раскрывает топологию сети.
+
 Чек-лист публикации: что уже готово, что нельзя выкладывать без решения, как выпустить релиз и
-формулу Homebrew. Внутренние шаги Магнита — в конце.
+формулу Homebrew. Внутренние шаги компании — в конце.
 
 ## Что готово в репозитории
 
